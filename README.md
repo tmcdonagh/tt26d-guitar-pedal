@@ -20,7 +20,7 @@ The design is the I2S master (MCLK 24.576 MHz on `uio[0]`, BCLK 3.072 MHz on
 - **Phaser** (`ui[2]`): Phase 90-style, four allpass stages mixed 50/50 with
   the dry signal (two sweeping notches).
 - **Tremolo** (`ui[3]`): smooth triangle LFO; K2 sets the depth.
-- **Delay** (`ui[4]`): PT2399-style echo, 37-593 ms (K4), stored in an
+- **Delay** (`ui[4]`): PT2399-style echo, about 50-593 ms (K4), stored in an
   external SPI PSRAM (QSPI Pmod). K2 sets the echo level; each repeat gets a
   little darker.
 - **Freeze** (`ui[5]`): the current echo loops forever; play over it.

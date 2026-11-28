@@ -4,10 +4,11 @@ This file is used to generate your project datasheet.
 
 ## How it works
 
-This project is a complete digital guitar pedal on one chip. You add an
-audio ADC and DAC (an I2S codec pair), an optional SPI PSRAM for the delay,
-switches, optional knobs and an analog front end. No microcontroller or
-firmware is needed: the chip generates every audio clock itself.
+This chip is the digital core of a guitar pedal: all of the effects, the
+controls and the audio clocking. Around it you add an audio ADC and DAC (an
+I2S codec pair), an analog front end, switches, and optionally knobs and an
+SPI PSRAM for the delay. No microcontroller or firmware is needed: the chip
+generates every audio clock itself.
 
 **Signal path.** Guitar -> preamp -> ADC -> chip -> DAC -> output level ->
 amp. The chip is the I2S **master**: it outputs MCLK (= `clk`, 24.576 MHz)
@@ -19,8 +20,8 @@ only and sends the same (mono) sample on both output channels.
 
 **Clock.** Every audio clock is divided from `clk` (one sample = 512 clk),
 so any clock near 24.576 MHz works and the sample rate is simply clk / 512
-(25 MHz gives 48.8 kHz). Every time constant in this document is in
-samples, so it scales with the clock.
+(25 MHz gives 48.8 kHz). Every time and frequency in this document assumes
+24.576 MHz (48 kHz) and scales with the clock.
 
 **Effect chain.** Each sample runs through six stages in this fixed order.
 Each has its own switch, any combination can be on, and a stage that is off
@@ -40,16 +41,17 @@ passes the signal through untouched:
   then a noise gate that silences the hiss between notes. The gate opens
   above about -42 dBFS and closes below about -48 dBFS.
 - **Phaser** (`ui[2]`): a classic four-stage phaser (like a Phase 90, no
-  feedback) with two notches sweeping between about 200 Hz and 12 kHz. K3
-  sets the speed (about 0.7 to 11.6 Hz; about 1 Hz with no K3 fitted).
+  feedback) with two notches that sweep together (the first between about
+  200 Hz and 2 kHz, the second between about 1.2 and 12 kHz). K3 sets the
+  speed (about 1 to 11.6 Hz; about 1 Hz with no K3 fitted).
 - **Tremolo** (`ui[3]`): a smooth volume wobble. K2 sets the depth (75% with
-  no K2) and K3 the speed (about 0.7 to 11.6 Hz; about 5 Hz with no K3).
+  no K2) and K3 the speed (about 1 to 11.6 Hz; about 5 Hz with no K3).
   The phaser and tremolo share K3, so with both on they run at the same
   rate.
 - **Delay** (`ui[4]`, needs the PSRAM): a tape/PT2399-style echo. The chip
   stores the audio in a ring buffer in the external PSRAM (32768 samples)
-  and plays it back K4 later, from about 37 ms to 593 ms (350 ms with no
-  K4). Each repeat is a little darker than the last. **K2** sets how loud
+  and plays it back after a time set by K4, from about 50 ms to 593 ms
+  (350 ms with no K4). Each repeat is a little darker than the last. **K2** sets how loud
   the echo is, from none up to about twice the dry level (the middle of
   the knob, or no K2 fitted, is the same level as the dry signal). The
   repeats fade at a fixed rate (each about 0.39 of the last) unless the K3
@@ -85,7 +87,8 @@ and a capacitor on one `uio` pin: the chip discharges the capacitor, lets it
 charge through the pot, and times how long the pin takes to read high. The
 chip measures the four knobs in turn (all four within about 4 ms), smooths
 the readings and ignores tiny changes, so a knob that is not moving gives a
-steady value. Each reading is a number from 0 to 255. **Every knob is
+steady value. Each reading is a number up to 255 (about 23 with the pot at
+its 0 Ohm end, set by the 1 kOhm series resistor). **Every knob is
 optional:** a knob pin tied to GND reads as "not fitted" and that knob's
 default is used, so the pedal works with no knobs at all.
 
@@ -139,25 +142,29 @@ inputs.
 
 ### Knob ranges
 
-The knob reading v goes from about 23 (pot at its 0 Ohm end) to 255.
+The knob reading v goes from about 23 (pot at its 0 Ohm end) to 255. The
+formulas below give the full range from v = 0; the "about" figures are what
+a fitted knob reaches (v from about 23).
 
 | Knob | Not fitted | What v sets |
 |---|---|---|
 | K1 | 2.2 kHz | tone corner in 4 steps: about 490 Hz, 1.0 kHz, 2.2 kHz, 5.3 kHz (v[7:6] = 0 to 3) |
 | K2 | echo at dry level, trem depth 75% | echo level = v / 128 (0 to 2x, 128 = same as dry); tremolo depth 0 to nearly 100% |
-| K3 | trem 5 Hz, phaser 1 Hz, repeats 0.39 | speed = (64 + v[5:0]) << v[7:6] steps: about 0.73 to 11.6 Hz, roughly exponential. With `ui[6]` on: repeats = v[7:5] / 8 (0 to 0.75); v >= 224 = runaway |
-| K4 | 350 ms | delay = ((64 + v[5:0]) << v[7:6]) x 28 samples: about 37 to 593 ms |
+| K3 | trem 5 Hz, phaser 1 Hz, repeats 0.39 | LFO rate = ((64 + v[5:0]) << v[7:6]) x 48000 / 2^22 Hz: about 1 to 11.6 Hz, roughly exponential. With `ui[6]` on: repeats = v[7:5] / 8 (0 to 0.75); v >= 224 = runaway |
+| K4 | 350 ms | delay = ((64 + v[5:0]) << v[7:6]) x 28 samples: about 50 to 593 ms |
 
 ## How to test
 
 **Quick start on the Tiny Tapeout demoboard.** Set the project clock to
 24.576 MHz (or the nearest the board can make), then wire the codec as
-described under External hardware. With no knobs fitted, tie `uio[2]` to
-`uio[5]` to GND so the defaults apply.
+described under External hardware. Wire each knob pin that has no knob
+(`uio[2]`-`uio[5]`) straight to GND so its default applies.
 
 1. **Clocks.** With nothing else connected, check MCLK (24.576 MHz) on
    `uio[0]`, BCLK (3.072 MHz) on `uio[6]` and LRCLK (48 kHz) on `uo[4]`.
-   Segment b of the 7-segment display is lit (PSRAM CE# idles high).
+   On the 7-segment display, segments b and g are lit (PSRAM CE# and the
+   flash hold idle high); other segments may flicker with the clock and SPI
+   traffic, which is harmless.
 2. **Digital clean.** Connect the ADC, DAC and preamp, all switches off.
    The guitar should sound like the guitar. If you hear silence, a loud
    buzz or harsh noise, check the codec format and mode pins and that BCLK
@@ -168,7 +175,8 @@ described under External hardware. With no knobs fitted, tie `uio[2]` to
    phaser (a sweeping whoosh, about 1 Hz with no K3), tremolo (volume
    pulsing, about 5 Hz with no K3). Turning K3 changes the phaser and
    tremolo speed; K2 changes the tremolo depth.
-4. **Delay.** Fit the PSRAM. Segment f (`uo[5]`) lights once it is found.
+4. **Delay.** Fit the PSRAM. Segment f (`uo[5]`) lights once it is found
+   (at reset, or when you switch the delay on).
    Switch on `ui[4]` and play a short phrase: the echo comes back after
    350 ms (no K4), and K2 sets how loud it is. If segment f stays dark,
    check the PSRAM wiring and its 3.3 V supply.
@@ -194,7 +202,7 @@ bit-for-bit against an independent Python model of the whole pedal.
 | Audio ADC | PCM1808 module | I2S slave, 24.576 MHz MCLK (512 fs) |
 | Audio DAC | PCM5102A module (purple GY-PCM5102) | I2S slave, uses its internal PLL |
 | Preamp | TL072 op-amp, high-impedance input | between the guitar and the ADC |
-| PSRAM (for the delay) | Tiny Tapeout QSPI Pmod (APS6404L) | optional; without it the delay is off |
+| PSRAM (for the delay) | Tiny Tapeout QSPI Pmod (APS6404L) | optional; without it the delay and freeze do nothing |
 | Switches | up to 7 toggles or the demoboard DIPs | pull-down to GND, common to 3V3 |
 | Knobs (optional, x4) | 10 kOhm linear (B10K) pot, 1 kOhm, 100 nF film or C0G | see Knobs below |
 | Bypass | 3PDT latching footswitch | true bypass, outside the chip |
@@ -204,11 +212,12 @@ All the chip's pins are **3.3 V logic and not 5 V tolerant**.
 
 ### Power
 
-The chip and the digital side run from 3.3 V (the demoboard's USB supply).
+The chip's I/O pins are 3.3 V; on the demoboard the chip and the digital
+side run from its USB supply.
 The PCM1808 module usually also needs **5 V for its analog side** and 3.3 V
 for its logic; check your module. Keep every ground common. A practical
 split: the chip and logic from the demoboard's USB, the analog parts
-(preamp, codec analog supplies) from a regulated 9 V pedal supply or
+(preamp, codec analog supplies) regulated down from a 9 V pedal supply or
 battery, and one shared ground. Do not power the same 3.3 V rail from two
 regulators at once.
 
@@ -243,10 +252,11 @@ Wire both codec chips as I2S slaves of this chip:
 - **Output level:** a volume pot or divider after the DAC to bring its
   2.1 V RMS down to guitar-amp level, or use an amp's effects return or
   powered speakers.
-- **True bypass:** a latching 3PDT footswitch. The guitar goes to the
-  common pole; one throw goes straight to the output jack, the other through
-  preamp -> ADC -> chip -> DAC -> output. The third pole can switch a status
-  LED. The chip has no bypass role.
+- **True bypass:** a latching 3PDT footswitch, wired the usual way: one
+  pole switches the output jack between the guitar (bypass) and the
+  pedal's output, a second pole switches the preamp input between the
+  guitar and ground, and the third pole switches a status LED. The chip has
+  no bypass role.
 
 ### PSRAM (Tiny Tapeout QSPI Pmod)
 
@@ -306,10 +316,11 @@ rises clockwise.
   clock: at half the clock, use twice the capacitance.
 - **The taper is linear.** For the echo level (K2), an audio-taper (A10K)
   pot gives finer control at low levels.
-- **A knob that is not fitted must have its pin tied to GND**, directly or
-  through about 10 kOhm (the chip only ever drives the pin low), so it
-  reads as not fitted and its default is used. Never leave a knob pin
-  floating.
+- **A knob that is not fitted must have its pin wired straight to GND**
+  (safe, because the chip only ever drives the pin low), so it reads as
+  not fitted and its default is used. Do not use a weak pull-down instead:
+  leakage from the demoboard's RP2350 can make it read as present. Never
+  leave a knob pin floating.
 
 The knob circuit has been tested on an FPGA version of this design, not yet
 on the chip itself.
