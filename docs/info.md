@@ -71,15 +71,17 @@ through bit-exactly:
   the echo at a level set by K2: none to about 2x, so the top half of the
   knob puts the echo above the dry signal (noon is unity, and so is no K2
   fitted). What is
-  written back is the dry signal plus the echo at a fixed 0.39, so the
-  echo repeats and fades at the same rate whatever the level knob says. K4 sets the time from about 37
+  written back is the dry signal plus the echo at a fixed 0.39 (or the
+  K3 repeats setting, see `ui[6]` below), so the echo repeats and fades at
+  the same rate whatever the level knob says. K4 sets the time from about 37
   ms to 593 ms (350 ms with no K4 fitted); a knob change glides the time
   (one frame per frame, a tape-like pitch bend). The echo starts once the
   ring has been filled (about 0.7 s after power-up). With no PSRAM fitted
   the delay is a clean pass-through. While the delay is on and no PSRAM is
-  detected, the chip retries the probe every 0.17 s, up to 16 times (about
-  2.7 s) after power-up or each time the delay is switched on, so a PSRAM
-  whose supply comes up late is still found.
+  detected, the chip retries the probe every 0.17 s for as long as the
+  delay stays on, so a PSRAM whose supply comes up late is still found
+  (with no PSRAM fitted, a short SPI burst every 0.17 s; switch the delay
+  off to stop it).
 - **Freeze** (`ui[5]`): while on, the delay ring stops taking new audio and
   writes back exactly what it reads, so the current echo loops forever,
   unchanged (no further darkening or fading), under the dry signal. Freeze
@@ -89,9 +91,20 @@ through bit-exactly:
   freeze is released). Freeze captures what the ring holds, so with freeze
   already on at power-up (before the ring has filled) it holds silence:
   switch it off and on again once you have played something.
+- **K3 repeats** (`ui[6]`): with this switch on (and K3 fitted), K3 also
+  sets how much of the echo is fed back, PT2399 style, in 7 steps from 0
+  (a single echo) to 0.75 (long tails that still fade), while it keeps
+  setting the tremolo and phaser speed. The top eighth of K3 (raw value
+  224 and up) is **runaway**: the loop gain goes above 1 (1.125) and the
+  delay self-oscillates into a drone that keeps going with nothing
+  played. A fixed ceiling on what is written back (16384, -6 dBFS) stops
+  it growing: it settles at about the level of a hard-picked note (full
+  scale at most with K2 full up). Turn K3 down out of the top eighth and
+  it fades away. Freeze takes priority. With `ui[6]` off, or no K3, the
+  repeats stay at the fixed 0.39.
 
 **Switches.** `ui[0]`-`ui[5]` are the effect switches in chain order;
-`ui[6]` and `ui[7]` are unused. All are 2-flop synchronized and
+`ui[6]` is K3 repeats and `ui[7]` is unused. All are 2-flop synchronized and
 **debounced**: a change reaches the chain once two samples taken 256 frames
 (about 5.3 ms) apart agree, so an effect engages within about 5-11 ms and
 contact bounce never reaches the audio. A switch already on at power-up
@@ -121,7 +134,7 @@ right with no knobs fitted. A floating, unconnected knob pin is not
 supported: tie unused knob pins to ground.
 
 **Clip LED.** `uo[7]` (the decimal point) lights when the output sample hits
-full scale (0x7FFF or 0x8000) and holds about 43 ms (2048 frames).
+full scale (0x7FFF or 0x8000) and holds about 37-43 ms (1792-2048 frames).
 
 **Fixed outputs.** `uo[6]` is driven **1** permanently: wire it to the QSPI
 Pmod's flash chip select (CS0) to keep the flash deselected.
@@ -129,10 +142,8 @@ Pmod's flash chip select (CS0) to keep the flash deselected.
 **PSRAM status LED.** `uo[5]` (segment f on the demoboard) is **1** while
 the PSRAM is detected: it lights about 16 frames after reset once the probe
 passes, and stays dark with no chip or a chip that fails the probe. With
-the delay on, a missing chip is retried every 0.17 s for about 2.7 s; if
-the LED is still dark after that, flip the delay switch (`ui[4]`) off and
-on to start another round, then check the Pmod wiring and its 3.3 V
-supply.
+the delay on, a missing chip is retried every 0.17 s; if the LED stays
+dark, check the Pmod wiring and its 3.3 V supply.
 
 ## Signal table
 
@@ -144,7 +155,7 @@ supply.
 | ui[3] | in | Switch: tremolo |
 | ui[4] | in | Switch: delay |
 | ui[5] | in | Switch: delay freeze |
-| ui[6] | in | Unused |
+| ui[6] | in | K3 sets the delay repeats (top of K3 = self-oscillation) |
 | ui[7] | in | Unused |
 | uo[0] | out | PSRAM SPI SCK (idle 0) |
 | uo[1] | out | PSRAM CE# (RAM A, idle 1) |
@@ -153,7 +164,7 @@ supply.
 | uo[4] | out | I2S LRCLK/WS (master, 48 kHz) |
 | uo[5] | out | PSRAM detected (1 = probe passed) |
 | uo[6] | out | Driven 1 (QSPI Pmod flash CS0 hold) |
-| uo[7] | out | dp = clip LED (peak hold ~43 ms) |
+| uo[7] | out | dp = clip LED (peak hold ~40 ms) |
 | uio[0] | out | MCLK (= clk, 24.576 MHz) |
 | uio[1] | in | I2S ADC data in |
 | uio[2] | bidir | K1 post-distortion tone (RC knob) |
@@ -173,7 +184,7 @@ while discharging their capacitor, inputs otherwise.
 |---|---|---|---|
 | K1 | uio[2] | corner ~2.2 kHz | tone shift kt = 4 - v[7:6], alpha = 2^-kt, corner = -ln(1-alpha) x 48000 / 2pi: kt 4 ~490 Hz, kt 3 ~1.0 kHz, kt 2 ~2.2 kHz, kt 1 ~5.3 kHz (low to high v) |
 | K2 | uio[3] | echo unity, trem depth 75% | echo level = v / 128 (0 .. ~2.0, 128 = unity, heard only; the repeats stay at ~0.39); trem gain = 256 - ((tri x v) >> 8), tri 0..255 (depth 0 .. ~100%) |
-| K3 | uio[4] | trem ~5 Hz, phaser ~1.0 Hz | trem + phaser rate: inc = (64 + v[5:0]) << v[7:6]; f = inc x 48000 / 2^22 = 0.73 .. 11.6 Hz |
+| K3 | uio[4] | trem ~5 Hz, phaser ~1.0 Hz, repeats 0.39 | trem + phaser rate: inc = (64 + v[5:0]) << v[7:6]; f = inc x 48000 / 2^22 = 0.73 .. 11.6 Hz. With `ui[6]` on also the delay repeats: v[7:5] / 8 (0 .. 0.75), v >= 224 = runaway (1.125, ring clamped to 16384) |
 | K4 | uio[5] | 350 ms | delay time = ((64 + v[5:0]) << v[7:6]) x 28 frames = 1792 .. 28448 frames (37 .. 593 ms) |
 
 ## How to test
@@ -199,7 +210,7 @@ again with freeze still on: the loop comes back.
 
 All-off is the digital-clean reference; the external 3PDT switch compares it
 against true bypass. Drive a full-scale sample (easiest in digital clean)
-and the clip LED on `uo[7]` lights for about 43 ms.
+and the clip LED on `uo[7]` lights for about 40 ms.
 
 Without hardware, the cocotb suite covers the I2S framing, every stage, the
 enable matrix, the debounce, the knob reader (K1..K4), the serial

@@ -9,6 +9,7 @@ import cocotb
 from cocotb.handle import Force, Release
 import golden_model
 from golden_model import EN_COMP, EN_DIST, EN_PHASER, EN_TREM, EN_DELAY, EN_FREEZE  # noqa: F401
+from golden_model import EN_REPEATS, EN_WOBBLE  # noqa: F401
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, Edge, ReadOnly, RisingEdge, Timer, ValueChange, with_timeout
 from cocotb.utils import get_sim_time
@@ -1266,9 +1267,10 @@ async def test_clip_dp(dut):
     on, one clk after the strobe latched the frame's input, so the
     compare sees exactly the value the TX shift sends for the frame
     (en=0 here: effect_sample IS sample_in). Hold: a hit lights dp_q
-    and reloads an 11-bit counter to 0; without a hit the counter runs
-    to 2047 (~2048 frames ~ 43 ms at 48 kHz) and clears dp_q on the
-    wrap edge; a new hit mid-hold restarts it (peak-hold).
+    and reloads the hold counter to 0; without a hit it steps on each
+    debounce tick (every 256 frames; Rev B7, was an 11-bit frame count)
+    and clears dp_q on the 8th: 1792..2048 frames (~37-43 ms at 48 kHz);
+    a new hit mid-hold restarts it (peak-hold).
     Full-scale is driven with en=0 (DIP all-off — digital clean): dist never
     emits full-scale (soft ceiling 20479), but the identity chain passes sample_in = 0x7FFF exactly. Phases, DIP all-off
     throughout:
@@ -1280,8 +1282,8 @@ async def test_clip_dp(dut):
         half), lit by the end of that frame; uo[6:5] and the SPI
         pins (idle: CS0 hold 1, uo[5] 0, CS high, SCK/MOSI 0) stay idle;
       - input returns to 0x1000: dp holds on its own — still lit 1000
-        frames later, and at hold-frame 2040 (a half-length hold would
-        already be dark; the clear comes at 2048);
+        frames later, and at clip-frame + 1780 (a half-length hold would
+        already be dark; the clear comes at 1792..2048);
       - cleared by clip-frame + 2048 + 64. Frames after the return
         frame advance in bulk (ui[0] idles low — silence, exactly as
         non-hitting as 0x1000; the hold is what's pinned)."""
@@ -1329,14 +1331,14 @@ async def test_clip_dp(dut):
     await Timer(1, unit="ns")
     assert dp() == 1, "dp must hold lit 1000 frames after the input returns to mid-level"
 
-    # frame 2040: still lit — pins the hold near its full length (the
-    # clear comes at clip-frame + 2048 = 2148; 8 frames of slack)
-    await ClockCycles(dut.clk, 512 * 939)
+    # frame 1880 = clip frame + 1780: still lit — pins the hold near its
+    # full length (the clear comes 1792..2048 frames after the clip)
+    await ClockCycles(dut.clk, 512 * 779)
     await Timer(1, unit="ns")
-    assert dp() == 1, "dp must still hold at hold-frame 2040 (~2048-frame hold)"
+    assert dp() == 1, "dp must still hold at clip-frame + 1780 (>= 1792-frame hold)"
 
     # frame 2212 = clip frame + 2048 + 64: cleared
-    await ClockCycles(dut.clk, 512 * 172)
+    await ClockCycles(dut.clk, 512 * 332)
     await Timer(1, unit="ns")
     assert dp() == 0, "dp must clear within 2048+64 frames of the clip frame"
     assert seg_ok(), "uo idle bits must still read 0x42 after the dp clears"
@@ -1893,8 +1895,9 @@ async def test_psram_absent(dut):
     probe reads 0x0000 (low) or 0xFFFF (high) and fails with both phases:
     ok = 0, no go traffic. With the delay switch (ui[4]) on, the debounced en[4] rises at
     the debounce (strobe 512) and reprobes, which fails again; Rev B6
-    then retries 16 times (test_psram_auto_reprobe pins the spacing).
-    CE# then stays high."""
+    then keeps retrying while the delay is on (Rev B7: no 16-try limit;
+    test_psram_auto_reprobe pins the spacing). With the delay off, CE#
+    stays high after the failed probe; with it on, the retries go on."""
     try:
         for sw in (0, 1):
             # ui[4] = the delay enable (drives the reprobe), uio[7] = the
@@ -1912,13 +1915,18 @@ async def test_psram_absent(dut):
                 assert [_key(t) for t in more[-6:]] == want[-6:], f"reprobe {mon.summary(more)}"
                 assert not [t for t in more if t["n"] == 48 and t["addr"] < 0x010000], "go traffic"
             if sw and _reprobe_frames(dut) == 256:
-                # Rev B6: the delay-on edge opens a 16-retry auto-reprobe
-                # window (256-frame spacing on RTL runs); quiet after it
+                # Rev B7: no retry limit -> past the old 16-retry window
+                # (256-frame spacing on RTL runs, it ended ~4608 frames
+                # after reset) the probes continue
                 await ClockCycles(dut.clk, 17 * 256 * 512)
-            n = len(mon.txns)
-            await ClockCycles(dut.clk, 100 * 512)
-            assert len(mon.txns) == n and int(dut.uo_out.value) >> 1 & 1, \
-                f"sw {sw}: CE# activity after the failed probe"
+                n = len(mon.txns)
+                await ClockCycles(dut.clk, (256 + 40) * 512)
+                assert len(mon.txns) > n, "sw 1: retries must continue past 16 (Rev B7)"
+            elif not sw:
+                n = len(mon.txns)
+                await ClockCycles(dut.clk, 100 * 512)
+                assert len(mon.txns) == n and int(dut.uo_out.value) >> 1 & 1, \
+                    f"sw {sw}: CE# activity after the failed probe"
             if _ok(dut) is not None:
                 assert _ok(dut) == 0
             _check_bus(dut, mon)
@@ -1964,12 +1972,12 @@ def _reprobe_frames(dut):
 @cocotb.test()
 async def test_psram_auto_reprobe(dut):
     """Rev B6 auto-reprobe: while the delay is on and no chip is detected,
-    the probe reruns every REPROBE_FRAMES frames, at most 16 times after
-    reset / each delay-on edge (a late PSRAM rail is picked up without a
-    DIP toggle, and a board with no PSRAM goes quiet after the window).
+    the probe reruns every REPROBE_FRAMES frames, for as long as that lasts
+    (Rev B7 area: the B6 16-try limit was dropped; a late PSRAM rail is
+    picked up without a DIP toggle).
     No chip, delay on from reset (MISO low): probes at frame 16 (reset),
-    at the delay-on debounce, then 16 retries spaced exactly
-    REPROBE_FRAMES apart, then none. Then a chip fitted late (after the
+    at the delay-on debounce, then retries spaced exactly REPROBE_FRAMES
+    apart, still going after 18 of them. Then a chip fitted late (after the
     delay-on edge): the next retry finds it, uo[5] rises, go traffic runs.
     RTL: RP_TICKS 1 (tb.v) -> 256 frames; GL: 8192, the late-chip part only."""
     rf = _reprobe_frames(dut)
@@ -1979,7 +1987,7 @@ async def test_psram_auto_reprobe(dut):
             mon, t_rst = await psram_start(dut, ui=EN_DELAY, present=False)
             await ClockCycles(dut.clk, (600 + 18 * rf + 300) * 512)
             starts = [round((t["t0"] - t_rst) / frame_ps) for t in mon.txns if t["cmd"] == 0x66]
-            assert len(starts) == 18, f"probe starts (frames) {starts}"
+            assert len(starts) >= 19, f"probe starts (frames) {starts}"
             gaps = [b - a for a, b in zip(starts[1:], starts[2:])]
             assert all(abs(g - rf) <= 1 for g in gaps), f"retry spacing {gaps} != {rf}"
             assert not [t for t in mon.txns if t["n"] == 48 and t["addr"] < 0x010000], "go traffic"
@@ -2138,7 +2146,7 @@ async def _delay_hist(dut, hist, xs, compare=True):
     base = len(hist.xs)
     outs = await fast_frames(dut, xs)
     hist.xs += list(xs)
-    want = golden_model.render(hist.xs, hist.en, k2=hist.k2, k4=hist.k4,
+    want = golden_model.render(hist.xs, hist.en, k2=hist.k2, k3=hist.k3, k4=hist.k4,
                                fill=hist.fill, psram=hist.psram, sched=hist.sched)
     for j, o in enumerate(outs if compare else []):
         assert o == want[base - 1 + j], \
@@ -2150,8 +2158,9 @@ class DelayHist:
     """Frame history of a delay test: the golden Chain (with the Delay
     stage) over [0] * START_FRAME + the driven frames."""
 
-    def __init__(self, en, k4=None, fill=32768, psram=True, k2=None):
+    def __init__(self, en, k4=None, fill=32768, psram=True, k2=None, k3=None):
         self.en, self.k4, self.fill, self.psram, self.k2 = en, k4, fill, psram, k2
+        self.k3 = k3
         self.xs = [0] * START_FRAME
         self.sched = []     # ((input frame, en), ..): switch changes made mid-run
 
@@ -2250,6 +2259,102 @@ async def test_echo_level_feedback_fixed(dut):
     finally:
         kp2.v = None                # leave K2 absent for later tests
         dut.psram_en.value = 0       # and the PSRAM unfitted (the tb default)
+
+
+@cocotb.test()
+async def test_repeats_steps(dut):
+    """Rev B7 ui[6]: K3 sets the ring feedback in 7 steps, n/8 of lp with
+    n = K3[7:5] (0 .. 0.75). FILL_FRAMES=64: the ring then reads the PSRAM
+    model's full-scale LFSR fill, so lp is busy and every step changes the
+    write words. Per K3 in (0, 32 .. 192): every frame == golden. K3 0:
+    the write word is the dry input alone (quant12(x): no feedback). Then
+    ui[6] flipped on mid-run (K3 0, golden sched): still == golden."""
+    kp3 = knob_pin(dut, 2, None)
+    dut.psram_en.value = 1
+    dut.psram_so_dly_ps.value = 0
+    try:
+        xs = [(j * 3001) % 40000 - 20000 for j in range(150)]
+        for i, v in enumerate((0, 32, 64, 96, 128, 160, 192)):
+            kp3.v = v
+            await start(dut, EN_DELAY | EN_REPEATS, clock=(i == 0))
+            fill = _fill_param(dut)
+            if fill != 64:
+                return              # plain suite / GL: the wav_tool rep_* modes cover it
+            hist = DelayHist(EN_DELAY | EN_REPEATS, fill=fill, k3=v)
+            await _delay_hist(dut, hist, xs)
+            ws = [_s16(w) for w in await _dly_w_frames(dut, hist, xs[:40])]
+            wt = []
+            golden_model.render(hist.xs, hist.en, k3=v, fill=fill, wtap=wt)
+            want = wt[len(hist.xs) - 40:]
+            assert ws == want, f"K3 {v}: ring words {ws[:6]} != golden {want[:6]}"
+            if v == 0:
+                ws = [_s16(w) for w in await _dly_w_frames(dut, hist, [12345] * 20)]
+                assert all(w == golden_model.quant12(12345) for w in ws), f"K3 0 fed back {ws[:6]}"
+        hist = DelayHist(EN_DELAY, fill=64, k3=0)
+        await start(dut, EN_DELAY)
+        await _delay_hist(dut, hist, xs)
+        hist.switch(dut, EN_DELAY | EN_REPEATS)
+        await _delay_hist(dut, hist, xs * 4)
+    finally:
+        kp3.v = None
+        psram_off(dut)
+
+
+@cocotb.test()
+async def test_runaway(dut):
+    """Rev B7: K3 >= 224 with ui[6] = runaway (loop gain 1.125), the ring
+    write magnitude clamped to 16384. FILL_FRAMES=64, the busy LFSR fill:
+    K3 255 -> every frame == golden, the write words reach exactly 16384
+    and never exceed it; K3 192 (0.75, no clamp) -> words above 16384
+    occur (the clamp is runaway-only); K3 absent with ui[6] -> the same
+    output as ui[6] off (B6's fixed ~0.39)."""
+    kp3 = knob_pin(dut, 2, None)
+    dut.psram_en.value = 1
+    dut.psram_so_dly_ps.value = 0
+    try:
+        peaks, runs = {}, {}
+        for i, (v, en) in enumerate(((255, EN_DELAY | EN_REPEATS), (192, EN_DELAY | EN_REPEATS),
+                                     (None, EN_DELAY | EN_REPEATS), (None, EN_DELAY))):
+            kp3.v = v
+            await start(dut, en, clock=(i == 0))
+            fill = _fill_param(dut)
+            if fill != 64:
+                return
+            hist = DelayHist(en, fill=fill, k3=v)
+            outs, _ = await _delay_hist(dut, hist, [0] * 100)
+            ws = [_s16(w) for w in await _dly_w_frames(dut, hist, [12000] * 150)]
+            peaks[(v, en)] = max(abs(w) for w in ws)
+            runs[(v, en)] = outs
+        assert peaks[(255, EN_DELAY | EN_REPEATS)] == 16384, f"runaway peak {peaks}"
+        assert peaks[(192, EN_DELAY | EN_REPEATS)] > 16384, f"K3 192 clamped {peaks}"
+        assert runs[(None, EN_DELAY | EN_REPEATS)] == runs[(None, EN_DELAY)], "K3 absent must keep 0.39"
+    finally:
+        kp3.v = None
+        psram_off(dut)
+
+
+@cocotb.test()
+async def test_runaway_holds_golden(dut):
+    """Golden model only (Review Focus 1-2): with no input at all, a short
+    burst into a K3 255 loop (K4 0: 1792-frame delay) grows to the clamp
+    and holds there (the last lap's mean |w| > 9000 and not below the lap
+    before it; never above 16384); turning K3 down to 128 (0.5) then lets it decay to silence."""
+    ch = golden_model.Chain(k3=255, k4=0, fill=64)
+    en = EN_DELAY | EN_REPEATS
+    xs = [0] * 20000 + [20000 if (j // 24) % 2 else -20000 for j in range(300)] + [0] * 30000
+    ws = []
+    for i, x in enumerate(xs):
+        ch.step(x, en if i >= golden_model.EN_SETTLE else 0)
+        if ch.dly.w is not None:
+            ws.append(ch.dly.w)
+    lap = [sum(abs(w) for w in ws[len(ws) - 1792 * (k + 1):len(ws) - 1792 * k]) / 1792 for k in (1, 0)]
+    assert max(abs(w) for w in ws[20000:]) == 16384
+    assert lap[1] > 9000 and lap[1] >= lap[0], f"runaway did not hold: lap means {lap}"
+    ch.k3v = 128
+    for _ in range(30000):
+        ch.step(0, en)
+    assert ch.dly.w == 0 and not any(ch.dly.ring[(ch.dly.widx - 1 - j) % 32768] for j in range(1792)), \
+        "K3 128 after runaway must decay to silence"
 
 
 @cocotb.test()

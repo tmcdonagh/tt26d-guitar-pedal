@@ -32,7 +32,7 @@ pinout:
   ui[3]: "Enable: trem"
   ui[4]: "Enable: delay (PSRAM)"
   ui[5]: "Delay freeze"
-  ui[6]: "Unused"
+  ui[6]: "Delay repeats from K3 (top of K3 = self-oscillation)"
   ui[7]: "Unused"
 
   # Outputs
@@ -43,7 +43,7 @@ pinout:
   uo[4]: "I2S LRCLK/WS (master, 48 kHz)"
   uo[5]: "PSRAM detected (1 = probe passed; segment f LED)"
   uo[6]: "Flash CS0 hold (driven 1: keeps the QSPI Pmod flash deselected)"
-  uo[7]: "dp = clip LED (peak hold ~43 ms)"
+  uo[7]: "dp = clip LED (peak hold ~40 ms)"
 
   # Bidirectional pins
   uio[0]: "MCLK (24.576 MHz output)"

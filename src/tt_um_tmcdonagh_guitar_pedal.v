@@ -97,7 +97,7 @@ module tt_um_tmcdonagh_guitar_pedal #(
   // around the pedal (all-off DIP = "digital clean": audio still runs
   // through the ADC -> identity chain -> DAC).
   // ------------------------------------------------------------------
-  // Switch debounce (v3 task 7). Each of ui[5:0] passes a 2-flop
+  // Switch debounce (v3 task 7; Rev B7: ui[6:0]). Each of ui[6:0] passes a 2-flop
   // synchronizer; an 8-bit frame divider counts sample_strobe and every
   // 256th strobe (deb_div wrapping) is a tick that samples the
   // synchronized bits into deb_s. If the new sample equals the previous
@@ -112,20 +112,20 @@ module tt_um_tmcdonagh_guitar_pedal #(
   reg  signed [15:0] dly_lp;   // echo low-pass state (delay block below; declared
                                // here because the step-12 operand mux uses it first)
 
-  reg [5:0] sw_s1, sw_s2;   // synchronizer
+  reg [6:0] sw_s1, sw_s2;   // synchronizer
   reg [7:0] deb_div;        // frame divider, wraps every 256 frames
-  reg [5:0] deb_s;          // previous tick's sample
-  reg [5:0] sw;             // debounced en[5:0]
+  reg [6:0] deb_s;          // previous tick's sample
+  reg [6:0] sw;             // debounced en[6:0]
   wire      deb_tick = sample_strobe && (deb_div == 8'hFF);
   always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      sw_s1   <= 6'd0;
-      sw_s2   <= 6'd0;
+      sw_s1   <= 7'd0;
+      sw_s2   <= 7'd0;
       deb_div <= 8'd0;
-      deb_s   <= 6'd0;
-      sw      <= 6'd0;
+      deb_s   <= 7'd0;
+      sw      <= 7'd0;
     end else begin
-      sw_s1 <= ui_in[5:0];
+      sw_s1 <= ui_in[6:0];
       sw_s2 <= sw_s1;
       if (sample_strobe) deb_div <= deb_div + 8'd1;
       if (deb_tick) begin
@@ -135,8 +135,8 @@ module tt_um_tmcdonagh_guitar_pedal #(
     end
   end
 
-  wire [5:0] en = sw[5:0];   // en[4] (ui[4]) = delay enable (reprobes the PSRAM on its rising edge); en[5] = freeze
-                             // (Rev B6: the B6 trails ui[6] / test tone ui[7] were cut for 2x2 area)
+  wire [6:0] en = sw;   // en[4] (ui[4]) = delay enable (reprobes the PSRAM on its rising edge); en[5] = freeze;
+                        // Rev B7: en[6] = K3 sets the delay repeats
 
   wire [15:0] s0 = sample_in;
 
@@ -579,16 +579,32 @@ module tt_um_tmcdonagh_guitar_pedal #(
   wire signed [16:0] dly_lp_nx = dly_lp17 + dly_lstep;   // stays 16-bit (between rd and lp)
   /* verilator lint_on UNUSEDSIGNAL */
 
-  wire signed [15:0] dly_mixv = (dly_lp >>> 2) + (dly_lp >>> 3) + (dly_lp >>> 6);
   // sat16(cs + mixv): the mix is ~0.39 of |lp| so the sum cannot exceed
   // 17 bits; upper clamp only when both terms are non-negative is NOT
   // enough here (lp can be negative) — full sat16
   // the add also at 17 bits explicitly (mixed-sign, |sum| up to ~45600)
   wire signed [16:0] dly_cs17  = {cs[15], cs};
-  wire signed [16:0] dly_mix17 = {dly_mixv[15], dly_mixv};
-  wire signed [16:0] dly_sum   = dly_cs17 + dly_mix17;
-  wire        dly_ovf = (dly_sum[16] != dly_sum[15]);
-  wire [15:0] dly_sat = dly_ovf ? (dly_sum[16] ? 16'h8000 : 16'h7FFF) : dly_sum[15:0];
+  // Rev B7 repeats (en[6] = ui[6], K3 present): the ring feedback is
+  // n/8 of lp, n = K3[7:5] (shifts: n[2] lp>>>1, n[1] lp>>>2, n[0]
+  // lp>>>3; 0 .. 0.75), and n == 7 (K3 >= 224) is the runaway, lp +
+  // (lp>>>3) = 1.125 (self-oscillation, clamped below). Otherwise B4's
+  // fixed ~0.39 mixv (golden_model.repeats_mix).
+  wire        dly_rep_on = en[6] & k3_present;
+  wire [2:0]  dly_rep_n  = k3_value[7:5];
+  wire        dly_run    = dly_rep_on & (&dly_rep_n);
+  // one shared 3-term adder, operands muxed per mode (area: B6d's mixv
+  // adder reused): mixv = lp>>>2 + lp>>>3 + lp>>>6; steps = (n[2] lp>>>1)
+  // + (n[1] lp>>>2) + (n[0] lp>>>3); runaway = lp + 0 + lp>>>3
+  wire signed [16:0] dly_ma = !dly_rep_on ? (dly_lp17 >>> 2) : dly_run ? dly_lp17
+                            : (dly_rep_n[2] ? (dly_lp17 >>> 1) : 17'sd0);
+  wire signed [16:0] dly_mb = !dly_rep_on ? (dly_lp17 >>> 3)
+                            : (dly_rep_n[1] & ~dly_run) ? (dly_lp17 >>> 2) : 17'sd0;
+  wire signed [16:0] dly_mc = !dly_rep_on ? (dly_lp17 >>> 6)
+                            : dly_rep_n[0] ? (dly_lp17 >>> 3) : 17'sd0;
+  wire signed [16:0] dly_mix17 = dly_ma + dly_mb + dly_mc;
+  wire signed [17:0] dly_sum   = {dly_cs17[16], dly_cs17} + {dly_mix17[16], dly_mix17};
+  wire        dly_ovf = (dly_sum[17:15] != 3'b000) && (dly_sum[17:15] != 3'b111);
+  wire [15:0] dly_sat = dly_ovf ? (dly_sum[17] ? 16'h8000 : 16'h7FFF) : dly_sum[15:0];
   // dly_fb: the ring feedback (B4's fixed ~0.39 mix: the repeats).
   wire [15:0] dly_fb = en[4] ? dly_sat : cs;
   // Echo level (K2, step 12 through the shared multiplier; Rev B6 0 ..
@@ -612,7 +628,11 @@ module tt_um_tmcdonagh_guitar_pedal #(
   // low 4 bits cleared, sign reapplied
   wire [15:0] dly_wm = (dly_src == 16'h8000) ? 16'h7FFF
                      : dly_src[15] ? (~dly_src + 16'd1) : dly_src;
-  wire [15:0] dly_wq = dly_wm & 16'hFFF0;                 // quant12: low 4 bits clear
+  // Rev B7 runaway clamp: while self-oscillating (and not frozen) the
+  // write magnitude is held to 16384 (-6 dBFS), so the drone grows to
+  // that ceiling and stays there (golden RUN_CLAMP)
+  wire [15:0] dly_wc = (dly_run & ~en[5] & (|dly_wm[15:14])) ? 16'h4000 : dly_wm;
+  wire [15:0] dly_wq = dly_wc & 16'hFFF0;                 // quant12: low 4 bits clear
   wire [15:0] dly_wn = dly_src[15] ? (16'd0 - dly_wq) : dly_wq;
 
   always @(posedge clk or negedge rst_n) begin
@@ -659,33 +679,24 @@ module tt_um_tmcdonagh_guitar_pedal #(
     if (!rst_n) en5_q <= 1'b0;
     else        en5_q <= en[4];
 
-  // Rev B6 auto-reprobe: while the delay is on and no chip is detected,
-  // rerun the probe every RP_TICKS debounce ticks (32 x 256 = 8192 frames
-  // = 0.17 s at 48 kHz), 16 times after reset or a delay-on edge (~2.7 s),
-  // so a PSRAM whose rail comes up late is found without a DIP toggle and
-  // a board with no PSRAM goes quiet (no SPI ticking near the audio).
-  // rp_n counts the ticks spent waiting (en[4] & ~ok) and restarts at
-  // every delay-on edge; retry k fires on the tick that ends its RP_TICKS
+  // Rev B6 auto-reprobe (Rev B7: no retry limit, for area): while the
+  // delay is on and no chip is detected, rerun the probe every RP_TICKS
+  // debounce ticks (32 x 256 = 8192 frames = 0.17 s at 48 kHz), so a
+  // PSRAM whose rail comes up late is found without a DIP toggle. rp_n
+  // counts the ticks spent waiting (en[4] & ~ok) and restarts at every
+  // delay-on edge; a retry fires on the tick that ends each RP_TICKS
   // span. The pulse sits on the deb_tick (= sample_strobe) clk, like the
   // edge reprobe (never at chain_done).
-  localparam integer RP_M_I   = RP_TICKS - 1;
-  localparam integer RP_END_I = 16 * RP_TICKS - 1;
-  localparam [8:0]   RP_M     = RP_M_I[8:0];     // tick-in-span mask
-  localparam [8:0]   RP_END   = RP_END_I[8:0];   // the 16th retry's tick
+  localparam integer RP_M_I = RP_TICKS - 1;
+  localparam [4:0]   RP_M   = RP_M_I[4:0];       // tick-in-span mask
   wire       dly_edge = en[4] & ~en5_q;
-  reg  [8:0] rp_n;       // ticks waited in this window
-  reg        rp_done;    // all 16 retries spent
-  wire       rp_wait  = deb_tick & en[4] & ~spi_ok & ~rp_done;
+  reg  [4:0] rp_n;       // ticks waited, mod 32
+  wire       rp_wait  = deb_tick & en[4] & ~spi_ok;
   wire       rp_due   = rp_wait & ((rp_n & RP_M) == RP_M);
   always @(posedge clk or negedge rst_n) begin
-    if (!rst_n) begin
-      rp_n <= 9'd0; rp_done <= 1'b0;
-    end else if (dly_edge) begin
-      rp_n <= 9'd0; rp_done <= 1'b0;
-    end else if (rp_wait) begin
-      rp_n <= rp_n + 9'd1;
-      if (rp_n == RP_END) rp_done <= 1'b1;
-    end
+    if (!rst_n)        rp_n <= 5'd0;
+    else if (dly_edge) rp_n <= 5'd0;
+    else if (rp_wait)  rp_n <= rp_n + 5'd1;
   end
 
   psram_spi psram (.clk(clk), .rst_n(rst_n),
@@ -779,29 +790,27 @@ module tt_um_tmcdonagh_guitar_pedal #(
   // (step 12, 142 clk after the sample_valid edge), once per output
   // frame, so the detect sees each transmitted sample exactly once (the
   // very value the TX shift sends next frame). Hold: a hit lights dp_q
-  // and reloads the 11-bit counter to 0; otherwise, while lit, the
-  // counter runs up to 2047 and clears dp_q on the edge it wraps
-  // (2047 + 1 = 0 in 11 bits, so the terminal state needs no separate
-  // reset path). A hit mid-hold restarts the hold.
+  // and reloads the counter to 0; while lit, the counter steps on each
+  // debounce tick (every 256 frames, Rev B7 area: 3 bits, was an 11-bit
+  // frame count) and dp_q clears on the 8th tick: 1792..2048 frames
+  // (~37-43 ms). A hit mid-hold restarts the hold.
   // ------------------------------------------------------------------
   wire hit = effect_sample[15] ? ~|effect_sample[14:0]   // 0x8000
                                :  &effect_sample[14:0];  // 0x7FFF
 
   reg        dp_q;
-  reg [10:0] dp_cnt;
+  reg [2:0]  dp_cnt;
 
   always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       dp_q   <= 1'b0;
-      dp_cnt <= 11'd0;
-    end else if (chain_done) begin
-      if (hit) begin
-        dp_q   <= 1'b1;
-        dp_cnt <= 11'd0;
-      end else if (dp_q) begin
-        dp_cnt <= dp_cnt + 11'd1;
-        if (dp_cnt == 11'd2047) dp_q <= 1'b0;
-      end
+      dp_cnt <= 3'd0;
+    end else if (chain_done & hit) begin
+      dp_q   <= 1'b1;
+      dp_cnt <= 3'd0;
+    end else if (deb_tick & dp_q) begin
+      dp_cnt <= dp_cnt + 3'd1;
+      if (dp_cnt == 3'd7) dp_q <= 1'b0;
     end
   end
 
@@ -830,7 +839,7 @@ module tt_um_tmcdonagh_guitar_pedal #(
   // fraction bits below the >>> 8 are unused; the phaser's 3t low bits
   // fall off the >> 2, and d's bit 13 is always 0; the mix floor drops
   // ph_mix[0]; spi_busy is unused (hold = 0)
-  wire _unused = &{ena, ui_in[7:6], uio_in[6], uio_in[0], spi_busy, gate_rem[1:0],
+  wire _unused = &{ena, ui_in[7], uio_in[6], uio_in[0], spi_busy, gate_rem[1:0],
                    mul_p[7:0], trem_tri[0], ph_v3[1:0], ph_dx[13], ph_dx[1:0], ph_mix[0], 1'b0};
 
 endmodule

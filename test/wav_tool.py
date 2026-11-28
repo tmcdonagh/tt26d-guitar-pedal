@@ -100,6 +100,10 @@ CHECK_MODES = [(name, en, None, None, None, None) for name, en in LISTEN_MODES] 
     ("freeze",        0x10, None, None, None, None, 1, ((96000, 0x30),)),  # loop over the dry signal
     ("freeze_bypass", 0x10, None, None, None, None, 1, ((96000, 0x20), (192000, 0x30))),  # frozen while bypassed, then delay on
     ("freeze_nopsram", 0x30, None, None, None, None, 0),  # no chip: dry, no hang
+    # Rev B7: ui[6] K3 repeats (n/8 steps), runaway at K3 >= 224 (clamped)
+    ("rep_k3lo",     0x50, None, None, 0,    None, 1),  # repeats 0: one echo
+    ("rep_k3hi",     0x50, None, None, 192,  None, 1),  # repeats 0.75
+    ("runaway",      0x50, None, None, 255,  None, 1),  # self-oscillation, clamp 16384
 ]
 MODES = CHECK_MODES   # `run`/`model`/parity cover every mode, knob modes included
 

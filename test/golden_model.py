@@ -14,6 +14,8 @@ import math
 
 # en bits = debounced ui_in[5:0] (Rev B3 final, switches in chain order)
 EN_COMP, EN_DIST, EN_PHASER, EN_TREM, EN_DELAY, EN_FREEZE = 1, 2, 4, 8, 16, 32
+# Rev B7: ui[6] = K3 sets the repeats, ui[7] = tape wobble
+EN_REPEATS, EN_WOBBLE = 64, 128
 
 def sat16(v):
     return max(-32768, min(32767, v))
@@ -316,6 +318,22 @@ def echo_level(lp, k2v):
     return (lp * k2v) >> 7
 
 
+RUN_CLAMP = 16384   # Rev B7: ring write magnitude ceiling while self-oscillating (-6 dBFS)
+
+
+def repeats_mix(lp, k3v, rep_on):
+    """Rev B7 ring feedback mix. rep_on = ui[6] and K3 present (k3v not
+    None): n = k3v[7:5]; n < 7 -> n/8 of lp from shifts (n[2] lp>>1, n[1]
+    lp>>2, n[0] lp>>3: 0 .. 0.75); n == 7 (k3v >= 224) -> runaway, lp +
+    (lp >> 3) = 1.125. Otherwise B4's fixed ~0.39 mixv. Returns (mix, run)."""
+    if not rep_on or k3v is None:
+        return (lp >> 2) + (lp >> 3) + (lp >> 6), False
+    n = k3v >> 5
+    if n == 7:
+        return lp + (lp >> 3), True
+    return ((lp >> 1) if n & 4 else 0) + ((lp >> 2) if n & 2 else 0) + ((lp >> 3) if n & 1 else 0), False
+
+
 class Delay:
     """The delay stage's per-frame state (dly, lp, the ring write index,
     the fill counter). step() is one frame in the golden order above."""
@@ -350,7 +368,7 @@ class Delay:
             self.ring = [(((mem[2 * a] << 8) | mem[2 * a + 1]) + 32768) % 65536 - 32768
                          for a in range(32768)]
 
-    def step(self, x, en5, freeze=False, k2v=None):
+    def step(self, x, en5, freeze=False, k2v=None, k3v=None, rep=False, wob_off=0):
         """One frame. freeze (Rev B3 final, ui[5]): the ring write word is
         quant12(rd) — the word just read, the loop recirculates unchanged
         and no new audio enters — instead of quant12(out). Independent of
@@ -360,7 +378,10 @@ class Delay:
         absent) sets only what is heard: out = sat16(x + echo_level(lp,
         k2v)) (Rev B6: 0 .. ~2x; absent = unity, lp); the ring still takes B4's sat16(x +
         mixv), so the repeats stay fixed at ~0.39. self.w = the ring write
-        word (None on a frame with no write)."""
+        word (None on a frame with no write). Rev B7: rep (ui[6]) with K3
+        present swaps mixv for repeats_mix (K3 steps, runaway at the top);
+        while runaway the write magnitude is clamped to RUN_CLAMP (not when
+        frozen). wob_off (ui[7] wobble) = extra read delay in frames."""
         f = self.f
         self.f += 1
         ok = self.psram and f >= 17
@@ -374,7 +395,7 @@ class Delay:
                 self.dly -= 1
         rd = self.rd_prev if (ok and self.filled) else 0
         self.lp += (rd - self.lp) >> 1      # Rev B6: alpha 1/2 (corner ~5.3 kHz at 48 kHz)
-        mixv = (self.lp >> 2) + (self.lp >> 3) + (self.lp >> 6)
+        mixv, run = repeats_mix(self.lp, k3v, rep)
         fb = sat16(x + mixv) if en5 else x
         # Rev B6: K2 absent -> unity level (lp), the same as K2 = 128
         lvl = self.lp if k2v is None else echo_level(self.lp, k2v)
@@ -382,8 +403,11 @@ class Delay:
         self.w = None
         if ok:
             a = self.widx
-            self.w = self.ring[a] = quant12(rd if freeze else fb)
-            self.rd_prev = self.ring[(a + 1 - self.dly) % 32768]
+            w = quant12(rd if freeze else fb)
+            if run and not freeze and abs(w) > RUN_CLAMP:
+                w = RUN_CLAMP if w > 0 else -RUN_CLAMP
+            self.w = self.ring[a] = w
+            self.rd_prev = self.ring[(a + 1 - self.dly - wob_off) % 32768]
             self.widx = (a + 1) % 32768
             self.fill_cnt += 1
             if self.fill_cnt >= self.fill:
@@ -422,6 +446,7 @@ class Chain:
         self.pp = 0
         self.dq = DRIVE
         self.k2v = None if k2 is None else knob_steady(k2)   # K2 level + depth
+        self.k3v = None if k3 is None else knob_steady(k3)   # Rev B7: K3 repeats (ui[6])
         self.tgb = tgb
         self.p = 0
         self.frame = 0
@@ -455,7 +480,8 @@ class Chain:
             s = trem(s, self.p, self.k2v)
         # step 12: the delay (Rev B3); the ring write + read are part of
         # the same frame (the engine issues them after chain_done)
-        s = self.dly.step(s, en_i & EN_DELAY, bool(en_i & EN_FREEZE), self.k2v)
+        s = self.dly.step(s, en_i & EN_DELAY, bool(en_i & EN_FREEZE), self.k2v,
+                          self.k3v, bool(en_i & EN_REPEATS))
         return s, s3
 
 
@@ -468,7 +494,7 @@ def switch_frame(at):
 
 
 def render(xs, en, k1=None, k2=None, k3=None, tgb=False, tap=None, k4=None,
-           psram=True, fill=32768, sched=()):
+           psram=True, fill=32768, sched=(), wtap=None):
     """Rev B5 knob map (each 0..255 or None = absent): k1 the tone shift;
     k2 the echo level + trem depth; k3 the trem and phaser rate (speed);
     k4 the delay time (the PSRAM echo, delay_target). The dist drive is
@@ -500,6 +526,8 @@ def render(xs, en, k1=None, k2=None, k3=None, tgb=False, tap=None, k4=None,
         s, s3 = ch.step(x, en_i)
         if tap is not None:
             tap.append(s3)
+        if wtap is not None:             # Rev B7: each frame's ring write word (None = no write)
+            wtap.append(ch.dly.w)
         out.append(s)
     return out
 
