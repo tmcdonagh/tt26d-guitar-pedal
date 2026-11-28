@@ -5,12 +5,9 @@ the golden model: run the `wav_tool.py check` excerpt against the real
 `gate_level_netlist.v` and require **bit-exact** output for every mode.
 Sampling instants are input-edge-determined, so no tolerance is expected.
 
-> **WARNING: the `test/gate_level_netlist.v` currently in the tree is a STALE
-> v2.2 1x1 netlist (it still contains the old `crush_hold` net). It does NOT
-> match this design and MUST be replaced before any gate-level run.**
-> `wav_tool.py glvl-build` (and therefore `SIM=glvl check`/`run`) refuses it
-> with a "STALE NETLIST" error. The file is untracked; replace it, do not
-> commit it.
+`wav_tool.py glvl-build` (and therefore `SIM=glvl check`/`run`) refuses a
+stale netlist from an older design with a "STALE NETLIST" error.
+`test/gate_level_netlist.v` is untracked: replace it, do not commit it.
 
 ## Getting the netlist
 
@@ -39,9 +36,9 @@ PDK_ROOT=~/.volare-pdk SIM=glvl python3 wav_tool.py check
 
 This builds the Verilator gate-level binary (`tb_audio_gl.v` + `glvl_stub.v`
 + a transformed sky130 cell library + the netlist), runs the ~6 s excerpt
-through every `CHECK_MODES` entry (15 modes), and compares each bit-exactly
-against `golden_model.py`, plus return codes, lengths, the fuzz sha and the
-golden-model selftest. Logs go to `audio_out_gl/`. The K1/K2/K3 settle
+through every `CHECK_MODES` entry (32 modes), and compares each bit-exactly
+against `golden_model.py`, plus return codes, lengths and the golden-model
+selftest. Logs go to `audio_out_gl/`. The K1/K2/K3 settle
 probes are skipped: the GL tb does not print them, and the plain RTL
 `python3 -I wav_tool.py check` already proves them (the netlist is meant to
 be equivalent).
@@ -59,17 +56,18 @@ RTL `audio_out/` from a plain `python3 wav_tool.py run`.)
 
 ## Testbench interface
 
-`tb_audio_gl.v` plusargs: `+EN` (ui[6:1] enables, 0..63), `+OCT` (ui[7] fuzz
-octave, 0/1), `+N` (frames), `+IN` (input hex, default `audio_in.hex`),
-`+K1`, `+K2`, `+K3` (knob raw value 0..255 through the RC pin model, -1 =
-absent). Manual run of one mode:
+`tb_audio_gl.v` plusargs: `+EN` (the `ui` byte, 0..255: `ui[5:0]` effect
+enables, `ui[6]` K3 repeats), `+EN2`/`+AT2`, `+EN3`/`+AT3` (switch schedule:
+new `ui` value at an input frame), `+N` (frames), `+IN` (input hex, default
+`audio_in.hex`), `+K1`..`+K4` (knob raw value 0..255 through the RC pin
+model, -1 = absent). Manual run of one mode:
 
 ```sh
-obj_dir_gl/sim_audio_glv +EN=2 +OCT=1 +N=288000 +IN=audio_excerpt.hex \
-  +K1=-1 +K2=-1 +K3=-1 > audio_out_gl/fuzzoct.log
+obj_dir_gl/sim_audio_glv +EN=2 +N=288000 +IN=audio_excerpt.hex \
+  +K1=-1 +K2=-1 +K3=-1 +K4=-1 > audio_out_gl/dist.log
 ```
 
-Print the iverilog (`SIM=gl`, ~7 h/mode on a 1x1 netlist, fallback only) or
+Print the iverilog (`SIM=gl`, hours per mode, fallback only) or
 Verilator commands without running: `python3 wav_tool.py gl-cmd` /
 `glvl-cmd`.
 
@@ -96,4 +94,4 @@ harness, or a real synthesis bug (that is the point of the gate).
 - **CI note:** the cocotb gate-level job (`gl_test`) may take 0.5-2 h on the
   2x2 netlist. If it nears the job time limit, the largest tests are
   `test_chain_enables`, `test_gate_hysteresis`, `test_clip_dp`,
-  `test_fuzz_asym`, `test_trem_smooth` and `test_env_decay`.
+  `test_trem_smooth` and `test_env_decay`.

@@ -1,14 +1,19 @@
 # Tests for the Silicon Guitar Pedal
 
-- `test.py` — cocotb suite (38 tests): I2S framing, every effect stage (phaser
-  included), the enable matrix, debounce, the K1..K4 knob reader, serial
-  multiplier, clip LED. `make -B` (RTL) or
-  `make -B GATES=yes` (gate-level, needs `gate_level_netlist.v`).
+- `test.py` — cocotb suite (54 tests): I2S framing, every effect stage, the
+  enable matrix, debounce, the K1..K4 knob reader, serial multiplier, the
+  PSRAM engine (probe, auto-reprobe, status LED), delay, freeze, K3 repeats
+  and runaway, clip LED. `make -B` (RTL), `make -B FILL_FRAMES=64` (short
+  delay-fill variant) or `make -B GATES=yes` (gate-level, needs
+  `gate_level_netlist.v`). Run it from a venv with `requirements.txt` installed,
+  first on `PATH` (the cocotb bundled with oss-cad-suite fails on `uio_in`
+  indexing).
 - `golden_model.py` — independent Python model of the whole chain.
+- `psram_model.v` — behavioral SPI PSRAM for the testbenches.
 - `wav_tool.py` — listening/regression renders of the guitar riff
-  (`audio_in.wav`, git-ignored): `check` (~1 min, 6 s excerpt, RTL vs golden
-  model, all 21 modes: the Rev A set, `all5` (comp+fuzz+dist+phaser+trem),
-  `phaser`, `phaser_k1lo/hi`, `phasertrem`, `fuzzphaser`), `run` (full riff through the RTL → `audio_out/`),
+  (`audio_in.wav`, git-ignored): `check` (6 s excerpt, RTL vs golden model,
+  bit-exact, 32 modes including the knob, delay, freeze, repeats and runaway
+  modes), `run` (full riff through the RTL → `audio_out/`),
   `model` (golden renders → `audio_model/`), `model-parity`. See the
   docstring at the top of the file and `gl_wav_tool.md` for the gate-level
   variant.
