@@ -3,7 +3,7 @@ project:
   title:        "Silicon Guitar Pedal"        # Project title
   author:       "Thomas McDonagh"      # Your name
   discord:      "dedicatedhippo"      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
-  description:  "I2S guitar pedal: comp, soft-knee distortion, tone+gate, phaser, tremolo, PSRAM delay with freeze; four RC knobs on uio"  # One line description of what your project does
+  description:  "I2S guitar pedal: comp, soft-knee distortion, tone+gate, phaser, tremolo, PSRAM delay with freeze and K3 repeats/runaway; four RC knobs on uio"  # One line description of what your project does
   language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
   clock_hz:     24576000       # Clock frequency in Hz (or 0 if not applicable)
 
